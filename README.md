@@ -72,7 +72,7 @@ AI 自主渗透测试系统（Go 后端 + Next.js 前端）
 
 ## 部署自己的在线 Demo（随正式 Release 自动更新）
 
-Demo 只运行 `web/` 前端，构建时启用 `NEXT_PUBLIC_MOCK=1`，不需要 Go、PostgreSQL 或模型密钥。界面使用模拟数据，不执行真实扫描。
+Demo 只运行 `web/` 前端，构建时需同时启用 `NEXT_PUBLIC_MOCK=1` 与 `NEXT_PUBLIC_ALLOW_MOCK_FALLBACK=1`（受严格无回退机制 `web/src/lib/mock/enabled.ts` 保护，仅设单个变量不会启用模拟数据），不需要 Go、PostgreSQL 或模型密钥。界面使用模拟数据，不执行真实扫描。
 
 发布链路：正式版本的程序包、`SHA256SUMS` 和 Docker 镜像全部成功发布 → `release.yml` 的 `demo` job 调用 `demo.yml` → 检出该版本标签的提交 → 构建 Mock 前端 → 部署至 Vercel 的固定生产域名。普通 main 推送、仅创建标签、失败的发布、草稿和预发布版本都不会更新 Demo。新版本功能的演示数据仍需由维护者同步维护 `web/src/lib/mock/`。
 
@@ -80,7 +80,7 @@ Demo 只运行 `web/` 前端，构建时启用 `NEXT_PUBLIC_MOCK=1`，不需要 
 
 1. 在自己的 Vercel 账号创建空项目，设置名称（例如 `artex-demo-ruoji6`）。保持 **Git 未连接**，避免每次提交都自动部署。`web/vercel.json` 也禁用了 Git 自动部署。
 2. 在 **Settings → Build and Deployment** 中选择 **Next.js**、Node.js **22.x**，安装命令可覆盖为 `npm ci`，构建命令为 `npm run build`，Output Directory 保持默认。**Root Directory 留空**：此工作流从检出的 `web/` 目录调用 Vercel CLI，不能再填一层 `web`。
-3. 在项目的 **Environment Variables** 中添加 `NEXT_PUBLIC_MOCK=1`，至少应用于 **Production**。不要设置 `NEXT_EXPORT=1`，也不要填写数据库连接或模型密钥。
+3. 在项目的 **Environment Variables** 中同时添加 `NEXT_PUBLIC_MOCK=1` 与 `NEXT_PUBLIC_ALLOW_MOCK_FALLBACK=1`，至少应用于 **Production**。不要设置 `NEXT_EXPORT=1`，也不要填写数据库连接或模型密钥。
 4. 在项目 **Settings → General** 复制 **Project ID**；在团队 **Settings → General** 复制 **Team ID**（对应 `VERCEL_ORG_ID`）。确认 **Domains** 中有准备使用的生产域名。
 5. 在 Vercel **Account Settings → Tokens** 创建部署 Token，范围选择项目所在团队，并设置适当有效期。将其直接保存到 GitHub 仓库 **Settings → Secrets and variables → Actions → Secrets**，名称为 `VERCEL_TOKEN`。令牌不要写入仓库、README 或聊天；到期后更新这个 Secret。
 
@@ -108,7 +108,7 @@ Demo 只运行 `web/` 前端，构建时启用 `NEXT_PUBLIC_MOCK=1`，不需要 
 
 ## 安装
 
-> 依赖数据库 **PostgreSQL**；探索需配置 **LLM**（`ANTHROPIC_API_KEY` 或 `OPENAI_API_KEY`，也可在 UI 里配）。
+> 依赖数据库 **PostgreSQL**；探索需配置 **LLM**（支持 NVIDIA Build / NIM `NVIDIA_API_KEY`、本地或远程 Ollama `OLLAMA_BASE_URL`、Anthropic `ANTHROPIC_API_KEY`、OpenAI `OPENAI_API_KEY` 或 Google `GEMINI_API_KEY`，也可在 UI 的 `/system/llm` 页一键预设配置）。
 
 ### 方式一：一键安装脚本（推荐）
 
@@ -141,6 +141,10 @@ docker compose up -d          # 启动 postgres + docker-socket-proxy + artex + 
 ```
 
 镜像均支持 `linux/amd64` 与 `linux/arm64`：`ruoji6/artex:<tag>` + `ruoji6/artex-gateway:<tag>` + `ruoji6/artex-sandbox:<tag>`（默认 `latest`）。
+
+也可在本地直接完成自包含镜像构建：
+- **控制面生产镜像（`Dockerfile`）**：三阶段构建（Node 22 静态导出前端且强制 `NEXT_PUBLIC_MOCK=0` → Go 1.26 编译 `-tags embedui` 单二进制 → Debian Bookworm 最小运行环境），执行 `make build`（等价于 `docker build -t artex:local .`）。
+- **多语言非 root 沙箱镜像（`Dockerfile.sandbox`）**：以 `UID 1000` 运行（剥离全部 SUID/SGID，仅对 `nmap` / `nping` / `ping` 赋予 `cap_net_raw+ep`），内置 Python 3.12、Node.js 22 + TypeScript（`tsx`）+ Playwright MCP/CLI + Chromium、Ruby 3.1、PHP 8.2 CLI、Lua 5.4 及 `nmap`、`socat`、`sqlite3`、`openssl`、`jq`、`yq`、`ripgrep`、`dnsutils`，执行 `make build-sandbox` 构建为 `artex-sandbox:polyglot`。
 #### 内存与进程保护
 
 - **Compose 容器**：`artex` 默认最多使用 **4 GiB 内存、512 个进程/线程**，并禁用容器 swap；PostgreSQL 不受这两个上限限制。通过 `.env` 的 `ARTEX_MEMORY_LIMIT`、`ARTEX_PIDS_LIMIT` 调整。小内存 VPS 应调低内存上限，给宿主机、数据库和其他服务留出余量。更新 Compose 或 `.env` 后，运行 `docker compose up -d artex` 重建容器；只热更新程序不会改变容器限制。
@@ -349,8 +353,19 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 }
 ```
 
-**LLM**：`export ANTHROPIC_API_KEY=sk-...`（或 `OPENAI_API_KEY`），也可在 UI 的「LLM 配置」页填写。
-可选：`ARTEX_LLM_PROVIDER` / `ARTEX_LLM_MODEL` / `ARTEX_LLM_BASE_URL` / `ARTEX_LLM_PROXY`。
+**LLM（多供应商预设与工具调用验证）**：可在环境变量 / `.env` 中配置，也可在 UI 的「LLM 配置」（`/system/llm`）页使用一键预设随时切换：
+
+- `ARTEX_LLM_PROVIDER`：`nvidia` | `ollama` | `anthropic` | `openai` | `openai-responses` | `gemini`（留空时按已配置的密钥自动推断）。
+- 各供应商环境变量与默认配置：
+  - **NVIDIA Build / NIM**：`NVIDIA_API_KEY`、`NVIDIA_BASE_URL`（默认 `https://integrate.api.nvidia.com/v1`）、`NVIDIA_MODEL`（默认 `qwen/qwen2.5-coder-32b-instruct`）
+  - **Ollama（Open-Weights）**：`OLLAMA_BASE_URL`（默认 `http://ollama:11434/v1`，自动补齐规范化 `/v1` 路径）、`OLLAMA_MODEL`（默认 `qwen2.5-coder:7b`）、`OLLAMA_API_KEY`（可选，默认占位符 `ollama`）
+  - **Claude (Anthropic)**：`ANTHROPIC_API_KEY`（默认模型 `claude-sonnet-4-6`）
+  - **GPT (OpenAI)**：`OPENAI_API_KEY`（默认模型 `gpt-4o`）
+  - **Gemini (Google)**：`GEMINI_API_KEY` 或 `GOOGLE_API_KEY`（默认模型 `gemini-2.5-pro`）
+  - 通用覆盖项：`ARTEX_LLM_MODEL` / `ARTEX_LLM_BASE_URL` / `ARTEX_LLM_PROXY` / `ARTEX_LLM_STREAM`。
+- **自动种子配置与真实工具调用探测**：后端启动时自动将 `.env` 中已填写的供应商写入数据库配置列表（不会覆盖用户已保存的同名配置）。`/system/llm` 页提供供应商预设接口（`GET /api/llm/presets`）与结构化工具调用验证（`POST /api/llm/verify`），通过真实执行 `probe_tool_ready` JSON 工具往返确认模型具备工具调用能力，而非仅测试纯文本回复。
+- **严格无回退模式（`ARTEX_LLM_STRICT_NO_FALLBACK`）**：`.env.example`、`Dockerfile` 与 Compose 默认设为 `true`。开启后禁用 LLM 号池静默故障切换（`llmpool`）及未命中拦截规则时的二级 LLM 兜底裁判，并将自动写入的配置标记为 `pool_exclude=true`。
+- **本地靶场自主模式（`ARTEX_AUTONOMOUS_LAB_MODE`）**：生产 `docker-compose.yml` 默认 `false`，开发 `docker-compose.dev.yml` 默认 `true`。仅限本地隔离 Docker 靶场开启，开启后禁用二级 LLM 兜底裁判并对 `ask` 拦截规则自动放行（仍记录审计日志）。
 
 **HTTP User-Agent**：内置 WebFetch（worker / planner / main / chat）、资产 HTTP 自动补全、出口连通性探测、HTTP 自定义工具、请求重放器、GitHub 自更新和可选的 `harvest_static.py` / `spider_mpa.py` 默认从 20 个浏览器 UA 样本中随机抽选，不携带工具名称。Go 每次逻辑请求选择一次，重定向及 WebFetch 的代理失败直连重试复用同一个值；Python 脚本每次运行选择一次，入口、下载与重试保持一致。随机抽选允许重复，不依赖 AI 服务。通过 `ARTEX_HTTP_USER_AGENT` 可指定固定值；留空或非法值使用随机策略。直接运行时导出环境变量并重启服务，Docker 在 `.env` 配置后重建容器。Python 的 `--user-agent VALUE`、自定义工具和重放器中的显式 UA 优先，显式空值仍可省略此头。值去除首尾空格，仅接受可打印 ASCII。记录代理保留已有 UA 及显式省略语义。UA 随机化不代表 TLS、Cookie 或其他浏览器特征同步改变，也不保证无法识别客户端。此设置不影响浏览器、SDK 联网搜索、LLM / MCP / Webhook 服务通信或外部独立工具；本仓库未包含 phpfinger，其 `--user-agent` 需在该工具中单独配置。
 
@@ -359,6 +374,8 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 **并发**：每个任务的 work agent 数在「系统设置」里配置（默认 3）。
 
 **常用参数**：`./start.sh -addr :8787 -proxy :8788`（`-addr` 前端+API，`-proxy` 流量录制代理）。启动脚本会把参数原样透传给 `artex`。
+
+**界面多语言（i18n）**：顶栏语言切换器支持 **English（`en`，默认）**、**Filipino（`fil`，兼容 `tl` 语言代码识别）** 与 **简体中文（`zh-CN`）**，语言偏好持久化在浏览器 `localStorage`（`artex_locale`）。
 
 ### 可选的 HTTP Basic Auth 访问验证
 
@@ -538,14 +555,42 @@ server {
 
 ### 本地运行与测试
 
+#### 方式一：Docker 全栈热更新开发环境（`Makefile` + `docker-compose.dev.yml`）
+
+容器化开发环境针对 ~7.5 GiB 内存的 Linux 宿主机调优，集成 Go Air 热重载（`.air.toml`）与 Next.js HMR（`:5173`）：
+
+```bash
+make init           # 执行 ./scripts/dev-init.sh，生成随机密钥 .env 并准备 ./data 目录
+make build-sandbox  # 构建多语言沙箱镜像 artex-sandbox:polyglot
+make dev            # 启动 postgres + docker-socket-proxy + artex-dev(:8787/:8788) + web-dev(:5173)
+```
+
+可选本地靶场与开源权重模型编排：
+
+```bash
+make dev-lab        # 额外在隔离网桥 artex-sandbox 内启动 OWASP Juice Shop (http://lab-juice-shop:3000，宿主机 127.0.0.1:3000)
+make dev-ollama     # 同时启动开发环境 + 本地 Ollama 容器 (127.0.0.1:11434) + Juice Shop 靶机
+
+# 拉取本地 Ollama 工具调用模型或配置 NVIDIA NIM 密钥：
+./scripts/setup-open-weights-llm.sh --pull-ollama qwen2.5-coder:7b
+./scripts/setup-open-weights-llm.sh --set-nvidia <nvapi-key> qwen/qwen2.5-coder-32b-instruct
+make verify-llm     # 检查后端探活并指引 /system/llm 工具调用验证
+
+make test           # 在容器内运行 Go 后端与前端 i18n/单测套件（make test-go + make test-web）
+make logs           # 查看 artex-dev 与 web-dev 实时日志
+make down           # 停止并清理所有开发容器
+```
+
+#### 方式二：宿主机直接运行
+
 ```bash
 ./dev.sh    # 后端(:8787) + 流量代理(:8788) + 前端 next dev(:5173) → http://localhost:5173
 ```
 
 - 后端：`go run ./cmd/artex`（不带 `-tags embedui` 则不内嵌前端）
 - 前端：`cd web && npm run dev`（`/api` 反代到后端，带热更新）
-- 测试：`go test ./...`
-- Mock 预览（无后端）：`cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
+- 测试：`go test ./...` 与 `cd web && npm run test:i18n`
+- Mock 预览（无后端，需显式解锁严格无回退开关）：`cd web && NEXT_PUBLIC_MOCK=1 NEXT_PUBLIC_ALLOW_MOCK_FALLBACK=1 npm run dev`
 
 ---
 

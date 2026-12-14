@@ -69,7 +69,7 @@ Import asset inventories directly from [ScopeSentry](https://github.com/Autumn-2
 
 ## Deploying Your Own Online Demo (Auto-Updated on Releases)
 
-The demo runs only the `web/` frontend built with `NEXT_PUBLIC_MOCK=1`—no Go, PostgreSQL, or LLM keys required. The interface uses mock data and performs no real scanning.
+The demo runs only the `web/` frontend built with both `NEXT_PUBLIC_MOCK=1` and `NEXT_PUBLIC_ALLOW_MOCK_FALLBACK=1` (guarded by `web/src/lib/mock/enabled.ts` under Strict No-Fallback protection—setting only one variable will not enable mock responses)—no Go, PostgreSQL, or LLM keys required. The interface uses mock data and performs no real scanning.
 
 Release pipeline: official release packages, `SHA256SUMS`, and Docker images succeed → the `demo` job in `release.yml` calls `demo.yml` → checks out the tagged commit → builds the mock frontend → deploys to a fixed Vercel production domain. Ordinary `main` pushes, tag-only pushes, failed releases, drafts, and pre-releases do not update the demo. Maintainers still need to keep demo fixtures in `web/src/lib/mock/` up to date for new features.
 
@@ -77,7 +77,7 @@ Release pipeline: official release packages, `SHA256SUMS`, and Docker images suc
 
 1. Create an empty project in your Vercel account (e.g. `artex-demo-ruoji6`). Leave **Git disconnected** to avoid deploying on every commit; `web/vercel.json` also disables automatic Git deployments.
 2. Under **Settings → Build and Deployment**, select **Next.js** and Node.js **22.x**, set Install Command to `npm ci`, Build Command to `npm run build`, and leave Output Directory at default. **Leave Root Directory empty**: the workflow invokes Vercel CLI from the checked-out `web/` directory and must not nest `web` twice.
-3. Under **Environment Variables**, add `NEXT_PUBLIC_MOCK=1` for at least **Production**. Do not set `NEXT_EXPORT=1`, and do not configure database credentials or LLM keys.
+3. Under **Environment Variables**, add both `NEXT_PUBLIC_MOCK=1` and `NEXT_PUBLIC_ALLOW_MOCK_FALLBACK=1` for at least **Production**. Do not set `NEXT_EXPORT=1`, and do not configure database credentials or LLM keys.
 4. Copy **Project ID** from **Settings → General**, and **Team ID** from team **Settings → General** (used as `VERCEL_ORG_ID`). Verify your production domain under **Domains**.
 5. Create a deployment token in Vercel **Account Settings → Tokens** scoped to the project's team with an appropriate expiry, and store it in GitHub **Settings → Secrets and variables → Actions → Secrets** as `VERCEL_TOKEN`. Never commit tokens to the repository, README, or chat.
 
@@ -105,7 +105,7 @@ The release workflow directly calls `demo.yml` because releases created with `GI
 
 ## Installation
 
-> Requires **PostgreSQL**; autonomous exploration requires an **LLM** (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, configurable via environment variables or the UI).
+> Requires **PostgreSQL**; autonomous exploration requires an **LLM** (supports NVIDIA Build / NIM `NVIDIA_API_KEY`, local/remote Ollama `OLLAMA_BASE_URL`, Anthropic `ANTHROPIC_API_KEY`, OpenAI `OPENAI_API_KEY`, or Google `GEMINI_API_KEY`, configurable via `.env` / environment variables or one-click presets at `/system/llm`).
 
 ### Option 1: One-Click Install Script (Recommended)
 
@@ -138,6 +138,10 @@ docker compose up -d          # Starts postgres + docker-socket-proxy + artex + 
 ```
 
 All images support `linux/amd64` and `linux/arm64`: `ruoji6/artex:<tag>` + `ruoji6/artex-gateway:<tag>` + `ruoji6/artex-sandbox:<tag>` (default `latest`).
+
+You can also build self-contained images locally:
+- **Control-Plane Production Image (`Dockerfile`)**: 3-stage build (Node 22 static frontend export enforcing `NEXT_PUBLIC_MOCK=0` → Go 1.26 `-tags embedui` single binary → minimal Debian Bookworm runtime) via `make build` (`docker build -t artex:local .`).
+- **Polyglot Non-Root Sandbox Image (`Dockerfile.sandbox`)**: Runs as `UID 1000` (all SUID/SGID stripped; `cap_net_raw+ep` granted only on `nmap`, `nping`, and `ping`), bundling Python 3.12, Node.js 22 + TypeScript (`tsx`) + Playwright MCP/CLI + Chromium, Ruby 3.1, PHP 8.2 CLI, Lua 5.4, and `nmap`, `socat`, `sqlite3`, `openssl`, `jq`, `yq`, `ripgrep`, `dnsutils`—build via `make build-sandbox` (`artex-sandbox:polyglot`).
 
 #### Memory & Process Protection
 
@@ -344,8 +348,19 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 }
 ```
 
-**LLM**: `export ANTHROPIC_API_KEY=sk-...` (or `OPENAI_API_KEY`), or configure on the **LLM Configuration** page in the UI.
-Optional: `ARTEX_LLM_PROVIDER` / `ARTEX_LLM_MODEL` / `ARTEX_LLM_BASE_URL` / `ARTEX_LLM_PROXY`.
+**LLM (Multi-Provider Presets & Tool-Calling Verification)**: Configure via `.env` / environment variables or switch anytime with one-click presets on **LLM Configuration** (`/system/llm`):
+
+- `ARTEX_LLM_PROVIDER`: `nvidia` | `ollama` | `anthropic` | `openai` | `openai-responses` | `gemini` (auto-inferred from configured credentials when omitted).
+- Provider environment variables & defaults:
+  - **NVIDIA Build / NIM**: `NVIDIA_API_KEY`, `NVIDIA_BASE_URL` (default `https://integrate.api.nvidia.com/v1`), `NVIDIA_MODEL` (default `qwen/qwen2.5-coder-32b-instruct`)
+  - **Ollama (Open-Weights)**: `OLLAMA_BASE_URL` (default `http://ollama:11434/v1`, automatically normalized to `/v1`), `OLLAMA_MODEL` (default `qwen2.5-coder:7b`), `OLLAMA_API_KEY` (optional, defaults to sentinel `ollama`)
+  - **Claude (Anthropic)**: `ANTHROPIC_API_KEY` (default model `claude-sonnet-4-6`)
+  - **GPT (OpenAI)**: `OPENAI_API_KEY` (default model `gpt-4o`)
+  - **Gemini (Google)**: `GEMINI_API_KEY` or `GOOGLE_API_KEY` (default model `gemini-2.5-pro`)
+  - Generic overrides: `ARTEX_LLM_MODEL` / `ARTEX_LLM_BASE_URL` / `ARTEX_LLM_PROXY` / `ARTEX_LLM_STREAM`.
+- **Startup Profile Seeding & Live Tool-Calling Probe**: On startup, credentials present in `.env` are automatically seeded into PostgreSQL LLM profiles without overwriting existing user-saved profiles. `/system/llm` exposes provider presets (`GET /api/llm/presets`) and live structured tool-call verification (`POST /api/llm/verify`), executing a real `probe_tool_ready` JSON tool round-trip rather than only testing plain-text replies.
+- **Strict No-Fallback Mode (`ARTEX_LLM_STRICT_NO_FALLBACK`)**: Enabled (`true`) by default in `.env.example`, `Dockerfile`, and Compose files. Disables silent LLM pool failover chains (`llmpool`), disables the secondary LLM fallback intercept judge when no rule matches, and marks seeded profiles `pool_exclude=true`.
+- **Autonomous Lab Mode (`ARTEX_AUTONOMOUS_LAB_MODE`)**: Defaults to `false` in production `docker-compose.yml` and `true` in `docker-compose.dev.yml`. Intended strictly for isolated local Docker labs; disables the secondary LLM fallback judge and automatically allows `ask` intercept rules while recording audit logs.
 
 **HTTP User-Agent**: Built-in WebFetch (worker / planner / main / chat), asset HTTP enrichment, egress connectivity probes, HTTP custom tools, Request Repeater, GitHub self-update, and optional `harvest_static.py` / `spider_mpa.py` pick randomly from 20 standard browser UA strings by default without exposing tool names. Go picks once per logical request and reuses it across redirects and direct-fallback retries; Python scripts pick once per execution. Override with `ARTEX_HTTP_USER_AGENT` (empty or invalid values fall back to random; restart or recreate container to apply). Explicit `--user-agent VALUE`, custom tool headers, and Repeater headers take precedence; explicit empty values still omit the header. Values are trimmed and must be printable ASCII. The recording proxy preserves existing UAs and explicit omissions. Randomizing UA does not alter TLS/cookie fingerprints and does not affect headless browsers, SDK web search, LLM/MCP/Webhook traffic, or standalone external tools.
 
@@ -354,6 +369,8 @@ See [HTTP_USER_AGENT.md](HTTP_USER_AGENT.md) for the full audit scope.
 **Concurrency**: Configure per-task worker agent count in **System Settings** (default `3`).
 
 **Common Flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` UI + API, `-proxy` traffic recording proxy). `start.sh` forwards all flags verbatim to `artex`.
+
+**UI Localization (i18n)**: The navbar language switcher supports **English (`en`, default)**, **Filipino (`fil`, also resolving `tl` locale tags)**, and **Simplified Chinese (`zh-CN`)**, persisted in browser `localStorage` (`artex_locale`).
 
 ### Optional HTTP Basic Auth
 
@@ -517,14 +534,42 @@ Once saved, the navbar egress IP display, proxy testing, proxy pool health check
 
 ### Local Run & Testing
 
+#### Option 1: Docker Full-Stack Live-Reload Environment (`Makefile` + `docker-compose.dev.yml`)
+
+The containerized dev stack is memory-tuned for ~7.5 GiB Linux hosts and pairs Go Air live-reload (`.air.toml`) with Next.js HMR (`:5173`):
+
+```bash
+make init           # Runs ./scripts/dev-init.sh to generate random .env tokens and prepare ./data
+make build-sandbox  # Builds the polyglot non-root sandbox image (artex-sandbox:polyglot)
+make dev            # Starts postgres + docker-socket-proxy + artex-dev (:8787/:8788) + web-dev (:5173)
+```
+
+Optional isolated lab target and open-weights LLM orchestration:
+
+```bash
+make dev-lab        # Also starts OWASP Juice Shop on isolated artex-sandbox bridge (http://lab-juice-shop:3000, host 127.0.0.1:3000)
+make dev-ollama     # Starts dev stack + local Ollama container (127.0.0.1:11434) + Juice Shop lab target
+
+# Pull a local Ollama tool-calling model or configure NVIDIA NIM credentials:
+./scripts/setup-open-weights-llm.sh --pull-ollama qwen2.5-coder:7b
+./scripts/setup-open-weights-llm.sh --set-nvidia <nvapi-key> qwen/qwen2.5-coder-32b-instruct
+make verify-llm     # Checks backend health and guides /system/llm tool-call verification
+
+make test           # Runs Go backend and frontend i18n/unit test suites in Docker (make test-go + make test-web)
+make logs           # Tails live logs from artex-dev and web-dev
+make down           # Stops and removes all development containers
+```
+
+#### Option 2: Direct Host Execution
+
 ```bash
 ./dev.sh    # Backend (:8787) + Traffic proxy (:8788) + Next.js dev (:5173) → http://localhost:5173
 ```
 
 - Backend: `go run ./cmd/artex` (omitting `-tags embedui` runs without embedded frontend)
 - Frontend: `cd web && npm run dev` (proxies `/api` to backend with HMR)
-- Tests: `go test ./...`
-- Mock Preview (no backend): `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
+- Tests: `go test ./...` and `cd web && npm run test:i18n`
+- Mock Preview (no backend; requires explicit Strict No-Fallback unlock): `cd web && NEXT_PUBLIC_MOCK=1 NEXT_PUBLIC_ALLOW_MOCK_FALLBACK=1 npm run dev`
 
 ---
 
