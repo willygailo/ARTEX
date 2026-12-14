@@ -2,14 +2,18 @@
 import * as React from "react";
 
 import {
+  CheckCircle2Icon,
+  ExternalLinkIcon,
   Loader2Icon,
   PlugZapIcon,
   PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   SaveIcon,
+  ShieldCheckIcon,
   StarIcon,
   Trash2Icon,
+  WrenchIcon,
   ZapIcon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -71,15 +75,101 @@ function cooldownText(secs: number) {
   return `${Math.ceil(secs / 60)}min`;
 }
 
+function isOllamaUrl(url?: string) {
+  if (!url) return false;
+  const lower = url.toLowerCase();
+  return lower.includes(":11434") || lower.includes("//ollama") || lower.includes(".ollama");
+}
+
+function isNvidiaUrl(url?: string) {
+  return Boolean(url?.toLowerCase().includes("api.nvidia.com"));
+}
+
+type QuickPreset = {
+  id: "nvidia" | "ollama" | "claude" | "gpt" | "gemini";
+  labelKey: string;
+  defaultName: string;
+  format: "anthropic" | "openai" | "openai-responses" | "gemini";
+  baseUrl: string;
+  defaultModel: string;
+  models: string[];
+  keyPlaceholder: string;
+};
+
+const QUICK_PRESETS: QuickPreset[] = [
+  {
+    id: "nvidia",
+    labelKey: "llm.hub.presetNvidia",
+    defaultName: "NVIDIA Build (NIM)",
+    format: "openai",
+    baseUrl: "https://integrate.api.nvidia.com/v1",
+    defaultModel: "qwen/qwen2.5-coder-32b-instruct",
+    models: [
+      "qwen/qwen2.5-coder-32b-instruct",
+      "deepseek-ai/deepseek-v3.2",
+      "meta/llama-3.3-70b-instruct",
+      "mistralai/mistral-large-2-instruct",
+      "nvidia/llama-3.1-nemotron-ultra-253b-v1",
+    ],
+    keyPlaceholder: "nvapi-...",
+  },
+  {
+    id: "ollama",
+    labelKey: "llm.hub.presetOllama",
+    defaultName: "Ollama (Open-Weights)",
+    format: "openai",
+    baseUrl: "http://ollama:11434/v1",
+    defaultModel: "qwen2.5-coder:7b",
+    models: ["qwen2.5-coder:7b", "qwen2.5-coder:14b", "llama3.1:8b", "hermes3:8b", "deepseek-r1:8b"],
+    keyPlaceholder: "ollama",
+  },
+  {
+    id: "claude",
+    labelKey: "llm.hub.presetClaude",
+    defaultName: "Claude (Anthropic)",
+    format: "anthropic",
+    baseUrl: "",
+    defaultModel: "claude-sonnet-4-6",
+    models: ["claude-sonnet-4-6", "claude-opus-4-7", "claude-haiku-4-5"],
+    keyPlaceholder: "sk-ant-...",
+  },
+  {
+    id: "gpt",
+    labelKey: "llm.hub.presetGpt",
+    defaultName: "GPT (OpenAI)",
+    format: "openai",
+    baseUrl: "",
+    defaultModel: "gpt-4o",
+    models: ["gpt-4o", "gpt-4.1", "o3-mini"],
+    keyPlaceholder: "sk-...",
+  },
+  {
+    id: "gemini",
+    labelKey: "llm.hub.presetGemini",
+    defaultName: "Gemini (Google)",
+    format: "gemini",
+    baseUrl: "",
+    defaultModel: "gemini-2.5-pro",
+    models: ["gemini-2.5-pro", "gemini-2.5-flash"],
+    keyPlaceholder: "AIza...",
+  },
+];
+
 // 一个配置在卡片上显示的「是否正常」。没填 Key 的配置根本发不出请求，比熔断更该先说；
 // 其余状态来自轮询的熔断记录（轮询关着时不会产生新记录，此时「正常」= 没有已知故障）。
 type Health = { label: string; cls: string; hint?: string };
 function healthOf(p: LLMProfile, m: LLMPoolMember | undefined, ui: UITranslate): Health {
-  if (!p.api_key_hint) {
+  if (!p.api_key_hint && !isOllamaUrl(p.base_url)) {
     return {
       label: ui("screen.3c87680f913852"),
       cls: "border-muted-foreground/40 text-muted-foreground",
       hint: ui("screen.2ca6df78a192e6"),
+    };
+  }
+  if (!p.api_key_hint && isOllamaUrl(p.base_url)) {
+    return {
+      label: ui("llm.hub.keylessReady"),
+      cls: "border-emerald-500/50 text-emerald-600 dark:text-emerald-400",
     };
   }
   if (m?.state === "tripped") {
@@ -347,10 +437,12 @@ function ProfileSheet({
   const [sessionHeaderKey, setSessionHeaderKey] = React.useState(""); // 自定义会话头名;空=不发送
   const [retry, setRetry] = React.useState<LLMRetryOverride>(ZERO_OVERRIDE); // 本配置的重试覆盖;全 0=跟随全局
   const [testing, setTesting] = React.useState(false);
+  const [verifyingTool, setVerifyingTool] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [models, setModels] = React.useState<string[]>([]);
   const [loadingModels, setLoadingModels] = React.useState(false);
   const [modelsOpen, setModelsOpen] = React.useState(false);
+  const [selectedPreset, setSelectedPreset] = React.useState<QuickPreset["id"] | null>(null);
 
   // 每次打开时从传入的 profile 灌一遍表单（新建则重置为默认值）。抽屉关掉再打开
   // 就是一次干净的开始，不会留下上一个配置的残影。
@@ -384,7 +476,26 @@ function ProfileSheet({
     setKeyHint(profile?.api_key_hint ?? "");
     setModels([]);
     setModelsOpen(false);
+    if (isNvidiaUrl(profile?.base_url)) setSelectedPreset("nvidia");
+    else if (isOllamaUrl(profile?.base_url)) setSelectedPreset("ollama");
+    else if (profile?.format === "gemini") setSelectedPreset("gemini");
+    else if (profile?.format === "openai" || profile?.format === "openai-responses") setSelectedPreset("gpt");
+    else if (profile?.format === "anthropic") setSelectedPreset("claude");
+    else setSelectedPreset(null);
   }, [open, profile]);
+
+  const activePreset = QUICK_PRESETS.find((item) => item.id === selectedPreset) ?? null;
+
+  function applyQuickPreset(preset: QuickPreset) {
+    setSelectedPreset(preset.id);
+    setFormat(preset.format);
+    setBaseUrl(preset.baseUrl);
+    setModel(preset.defaultModel);
+    const presetNames = new Set(QUICK_PRESETS.map((item) => item.defaultName));
+    if (!name.trim() || presetNames.has(name.trim())) {
+      setName(preset.defaultName);
+    }
+  }
 
   const profileId = profile ? Number(profile.id) : undefined;
 
@@ -393,7 +504,17 @@ function ProfileSheet({
     setLoadingModels(true);
     setModels([]);
     try {
-      const r = await api.fetchLLMModels(format, baseUrl, apiKey, proxy, profileId);
+      const r = await api.fetchLLMModels(
+        selectedPreset === "ollama" || isOllamaUrl(baseUrl)
+          ? "ollama"
+          : selectedPreset === "nvidia" || isNvidiaUrl(baseUrl)
+            ? "nvidia"
+            : format,
+        baseUrl,
+        apiKey,
+        proxy,
+        profileId,
+      );
       if (r.ok && r.models && r.models.length > 0) {
         setModels(r.models);
         setModelsOpen(true);
@@ -415,7 +536,11 @@ function ProfileSheet({
       // 用配置实际会跑的思考参数来测，这样不支持该字段的模型在这里就失败，
       // 而不是等到跑任务时才炸。传 profile id：Key 输入框留空时用已存的 Key。
       const r = await api.testLLM(
-        format,
+        selectedPreset === "ollama" || isOllamaUrl(baseUrl)
+          ? "ollama"
+          : selectedPreset === "nvidia" || isNvidiaUrl(baseUrl)
+            ? "nvidia"
+            : format,
         model,
         baseUrl,
         apiKey,
@@ -436,6 +561,43 @@ function ProfileSheet({
       toast.error(ui("screen.51787f607cb79a", { v0: (e as Error).message }));
     } finally {
       setTesting(false);
+    }
+  }
+
+  async function verifyToolCall() {
+    if (verifyingTool) return;
+    setVerifyingTool(true);
+    try {
+      const r = await api.verifyLLMToolCall({
+        provider:
+          selectedPreset === "ollama" || isOllamaUrl(baseUrl)
+            ? "ollama"
+            : selectedPreset === "nvidia" || isNvidiaUrl(baseUrl)
+              ? "nvidia"
+              : format,
+        model: model.trim(),
+        base_url: baseUrl.trim(),
+        api_key: apiKey,
+        proxy: proxy.trim(),
+        thinking_type: toStore(thinkingType),
+        reasoning_effort: toStore(effort),
+        profile_id: profileId,
+        streaming,
+        max_tokens_field: format === "openai" ? toStore(maxTokensField) : "",
+        session_header_key: sessionHeaderKey.trim(),
+      });
+      if (r.ok && r.tool_called) {
+        toast.success(
+          ui("llm.hub.verifySuccess", { latency: r.latency_ms ?? "?", model: r.model ?? model }),
+          { description: r.reply },
+        );
+      } else {
+        toast.error(ui("llm.hub.verifyFailed", { error: r.error ?? "Tool not called" }));
+      }
+    } catch (e) {
+      toast.error(ui("llm.hub.verifyFailed", { error: (e as Error).message }));
+    } finally {
+      setVerifyingTool(false);
     }
   }
 
@@ -500,6 +662,59 @@ function ProfileSheet({
         </SheetHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
+          <div className="grid gap-2 rounded-lg border bg-muted/20 p-3">
+            <Label className="text-xs uppercase tracking-wide text-muted-foreground">
+              {ui("llm.hub.quickPresets")}
+            </Label>
+            <div className="flex flex-wrap gap-1.5">
+              {QUICK_PRESETS.map((preset) => (
+                <Button
+                  key={preset.id}
+                  type="button"
+                  size="sm"
+                  variant={selectedPreset === preset.id ? "default" : "outline"}
+                  className="h-7 px-2.5 text-xs"
+                  onClick={() => applyQuickPreset(preset)}
+                >
+                  {ui(preset.labelKey)}
+                </Button>
+              ))}
+            </div>
+            {(selectedPreset === "nvidia" || isNvidiaUrl(baseUrl)) && (
+              <a
+                href="https://build.nvidia.com/settings/api-keys"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-emerald-600 text-xs underline-offset-4 hover:underline dark:text-emerald-400"
+              >
+                <ExternalLinkIcon className="size-3.5" />
+                {ui("llm.hub.getNvidiaKey")}
+              </a>
+            )}
+            {(selectedPreset === "ollama" || isOllamaUrl(baseUrl)) && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-2 text-xs"
+                  onClick={() => setBaseUrl("http://ollama:11434/v1")}
+                >
+                  {ui("llm.hub.ollamaDockerUrl")}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-2 text-xs"
+                  onClick={() => setBaseUrl("http://host.docker.internal:11434/v1")}
+                >
+                  {ui("llm.hub.ollamaHostUrl")}
+                </Button>
+              </div>
+            )}
+          </div>
+
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="grid gap-2">
               <Label htmlFor="p-name">{ui("screen.d44e9b3d3b31d3")}</Label>
@@ -579,6 +794,24 @@ function ProfileSheet({
                 )}
               </Popover>
             </div>
+            {activePreset && activePreset.models.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <span className="text-muted-foreground text-xs">{ui("llm.hub.suggestedModels")}</span>
+                {activePreset.models.map((suggested) => (
+                  <button
+                    key={suggested}
+                    type="button"
+                    onClick={() => setModel(suggested)}
+                    className={cn(
+                      "rounded border px-1.5 py-0.5 font-mono text-[11px] transition-colors hover:bg-accent",
+                      model === suggested && "border-primary bg-primary/10 text-primary",
+                    )}
+                  >
+                    {suggested}
+                  </button>
+                ))}
+              </div>
+            )}
             {format === "jev" && (
               <p className="text-muted-foreground text-xs">
                 {ui("screen.2b226df50885ba")}
@@ -633,10 +866,17 @@ function ProfileSheet({
             <Input
               id="p-api-key"
               type="password"
-              placeholder={keyHint ? ui("screen.d717c6180a8bd7", { v0: keyHint }) : "sk-…"}
+              placeholder={
+                keyHint
+                  ? ui("screen.d717c6180a8bd7", { v0: keyHint })
+                  : (activePreset?.keyPlaceholder ?? "sk-…")
+              }
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
             />
+            {(selectedPreset === "ollama" || isOllamaUrl(baseUrl)) && (
+              <p className="text-muted-foreground text-xs">{ui("llm.hub.ollamaKeyOptional")}</p>
+            )}
           </div>
 
           <div className="grid gap-4 sm:grid-cols-3">
@@ -779,11 +1019,17 @@ function ProfileSheet({
           <ProfileRetryFields value={retry} onChange={setRetry} />
         </div>
 
-        <div className="flex gap-2 border-t px-4 py-3">
-          <Button variant="outline" onClick={testConnection} disabled={testing}>
+        <div className="flex flex-wrap gap-2 border-t px-4 py-3">
+          <Button variant="outline" onClick={testConnection} disabled={testing || verifyingTool}>
             {testing ? <Loader2Icon className="animate-spin" /> : <PlugZapIcon />}
             {testing ? ui("screen.105a9082c346f9") : ui("screen.0a98a48eaaac41")}
           </Button>
+          {format !== "jev" && (
+            <Button variant="outline" onClick={verifyToolCall} disabled={verifyingTool || testing}>
+              {verifyingTool ? <Loader2Icon className="animate-spin" /> : <WrenchIcon />}
+              {verifyingTool ? ui("llm.hub.verifyingTool") : ui("llm.hub.verifyTool")}
+            </Button>
+          )}
           <Button onClick={save} disabled={saving} className="flex-1">
             {saving && <Loader2Icon className="animate-spin" />}
             {!saving && (isNew ? <PlusIcon /> : <SaveIcon />)}
@@ -864,7 +1110,29 @@ export default function LLMPage() {
     }
   }
 
+  const [verifyingId, setVerifyingId] = React.useState<string | null>(null);
   const poolOn = pool?.enabled ?? false;
+  const strictNoFallback = pool?.strict_no_fallback ?? false;
+
+  async function verifySavedProfile(p: LLMProfile) {
+    if (verifyingId) return;
+    setVerifyingId(p.id);
+    try {
+      const r = await api.verifyLLMToolCall({ profile_id: Number(p.id) });
+      if (r.ok && r.tool_called) {
+        toast.success(
+          ui("llm.hub.verifySuccess", { latency: r.latency_ms ?? "?", model: r.model ?? p.model }),
+          { description: r.reply },
+        );
+      } else {
+        toast.error(ui("llm.hub.verifyFailed", { error: r.error ?? "Tool not called" }));
+      }
+    } catch (e) {
+      toast.error(ui("llm.hub.verifyFailed", { error: (e as Error).message }));
+    } finally {
+      setVerifyingId(null);
+    }
+  }
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
@@ -873,7 +1141,17 @@ export default function LLMPage() {
           <h1 className="font-semibold text-xl tracking-tight">LLM</h1>
           <p className="text-muted-foreground text-sm">{ui("screen.2599dbd3765970")}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {strictNoFallback && (
+            <Badge
+              variant="outline"
+              className="gap-1 border-emerald-500/50 bg-emerald-500/5 py-1 text-emerald-600 dark:text-emerald-400"
+              title={ui("llm.hub.strictHint")}
+            >
+              <ShieldCheckIcon className="size-3.5" />
+              {ui("llm.hub.strictBadge")}
+            </Badge>
+          )}
           <Button size="sm" variant="outline" onClick={() => setPoolOpen(true)}>
             <ZapIcon /> {ui("screen.a3ae904222e90f")}
             {poolOn && (
@@ -985,6 +1263,25 @@ export default function LLMPage() {
                             ? ui("screen.a50267496fb58e")
                             : ui("screen.4b670950419567")}
                       </Button>
+                      {p.format !== "jev" && (
+                        <Button
+                          size="icon"
+                          variant="outline"
+                          disabled={verifyingId === p.id}
+                          title={ui("llm.hub.verifyTool")}
+                          aria-label={ui("llm.hub.verifyTool")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void verifySavedProfile(p);
+                          }}
+                        >
+                          {verifyingId === p.id ? (
+                            <Loader2Icon className="animate-spin" />
+                          ) : (
+                            <CheckCircle2Icon className="text-emerald-600 dark:text-emerald-400" />
+                          )}
+                        </Button>
+                      )}
                       <Button
                         size="icon"
                         variant="outline"

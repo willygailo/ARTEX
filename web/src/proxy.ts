@@ -16,7 +16,9 @@ export async function proxy(request: NextRequest) {
     if (!["http:", "https:"].includes(backend.protocol) || backend.username || backend.password) {
       return new NextResponse("认证后端地址配置无效", { status: 503 });
     }
-    const local = ["localhost", "127.0.0.1", "[::1]"].includes(backend.hostname);
+    const local =
+      ["localhost", "127.0.0.1", "[::1]", "artex-dev", "artex"].includes(backend.hostname) ||
+      process.env.ARTEX_INTERNAL_BACKEND === "1";
     gate = await fetch(new URL("/api/basic-auth/check", backend), {
       headers: local
         ? {

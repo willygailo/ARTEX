@@ -23,6 +23,7 @@ export function LanguageSwitcher() {
       // Do not block a language change if persistence is disabled.
     }
   };
+  const currentLabel = locale === "fil" ? "Filipino" : locale === "zh-CN" ? "简体中文" : "English";
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -33,15 +34,18 @@ export function LanguageSwitcher() {
           aria-label={t("language.change")}
         >
           <Languages className="size-4" aria-hidden="true" />
-          <span className="hidden sm:inline">{locale === "en" ? "English" : "简体中文"}</span>
+          <span className="hidden sm:inline">{currentLabel}</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" aria-label={t("language.label")}>
-        <DropdownMenuItem onClick={() => selectLanguage("zh-CN")} aria-current={locale === "zh-CN"}>
-          简体中文
-        </DropdownMenuItem>
         <DropdownMenuItem onClick={() => selectLanguage("en")} aria-current={locale === "en"}>
           English
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => selectLanguage("fil")} aria-current={locale === "fil"}>
+          Filipino
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => selectLanguage("zh-CN")} aria-current={locale === "zh-CN"}>
+          简体中文
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

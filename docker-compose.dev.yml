@@ -1,0 +1,237 @@
+# ARTEX Full-Stack Docker Development Environment
+# Tuned for 7.5 GiB RAM Linux hosts with hot-reload Go (Air) + Next.js (Turbopack HMR)
+# + Multi-Provider AI (NVIDIA NIM / Ollama / Claude / GPT) + Strict No-Fallback Mode.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-artex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run 'make init' first to generate .env}
+      POSTGRES_DB: ${POSTGRES_DB:-artex}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - artex-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-artex} -d ${POSTGRES_DB:-artex}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 512m
+    restart: unless-stopped
+
+  docker-socket-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+      target: socket-proxy
+    image: artex-socket-proxy:dev
+    environment:
+      TZ: ${TZ:-Asia/Manila}
+      GOFLAGS: "-buildvcs=false"
+      ARTEX_DOCKER_PROXY_LISTEN: ":2375"
+      ARTEX_DOCKER_PROXY_SOCKET: "/var/run/docker.sock"
+      ARTEX_DOCKER_PROXY_TOKEN: ${ARTEX_DOCKER_PROXY_TOKEN:?Run 'make init' first to generate .env}
+      ARTEX_HOST_DATA_DIR: ${ARTEX_HOST_DATA_DIR:?Run 'make init' first to generate .env}
+      ARTEX_SANDBOX_NETWORK: ${ARTEX_SANDBOX_NETWORK:-artex-sandbox}
+      ARTEX_SANDBOX_ALLOW_NET_RAW: ${ARTEX_SANDBOX_ALLOW_NET_RAW:-true}
+      ARTEX_SANDBOX_RUNTIME: ${ARTEX_SANDBOX_RUNTIME:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      artex-internal:
+        aliases:
+          - docker-socket-proxy
+    healthcheck:
+      test: ["CMD-SHELL", "curl --noproxy '*' -fsS --max-time 3 -H \"X-Artex-Docker-Token: $${ARTEX_DOCKER_PROXY_TOKEN}\" http://127.0.0.1:2375/_ping >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 64
+    restart: unless-stopped
+
+  artex-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+      target: backend-dev
+    image: artex-backend:dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+      docker-socket-proxy:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Asia/Manila}
+      GOFLAGS: "-buildvcs=false"
+      ARTEX_PG_DSN: postgres://${POSTGRES_USER:-artex}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-artex}?sslmode=disable
+      ARTEX_DATA_DIR: /workspace/data
+      ARTEX_SKILL_DIR: /workspace/skills
+      # Multi-Provider AI Keys & Endpoints (NVIDIA NIM / Ollama / Claude / GPT / Gemini)
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+      NVIDIA_BASE_URL: ${NVIDIA_BASE_URL:-https://integrate.api.nvidia.com/v1}
+      NVIDIA_MODEL: ${NVIDIA_MODEL:-qwen/qwen2.5-coder-32b-instruct}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434/v1}
+      OLLAMA_API_KEY: ${OLLAMA_API_KEY:-ollama}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5-coder:7b}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      ARTEX_LLM_PROVIDER: ${ARTEX_LLM_PROVIDER:-}
+      ARTEX_LLM_MODEL: ${ARTEX_LLM_MODEL:-}
+      ARTEX_LLM_BASE_URL: ${ARTEX_LLM_BASE_URL:-}
+      ARTEX_LLM_PROXY: ${ARTEX_LLM_PROXY:-}
+      # Strict No-Fallback & Autonomous Lab Execution
+      ARTEX_LLM_STRICT_NO_FALLBACK: ${ARTEX_LLM_STRICT_NO_FALLBACK:-true}
+      ARTEX_AUTONOMOUS_LAB_MODE: ${ARTEX_AUTONOMOUS_LAB_MODE:-true}
+      # Sandbox & Resource Limits
+      ARTEX_TOOL_MEMORY_LIMIT_MB: ${ARTEX_TOOL_MEMORY_LIMIT_MB:-1536}
+      ARTEX_TOOL_TIMEOUT_S: ${ARTEX_TOOL_TIMEOUT_S:-120}
+      ARTEX_TOOL_PIDS_LIMIT: ${ARTEX_TOOL_PIDS_LIMIT:-256}
+      ARTEX_SANDBOX_MODE: ${ARTEX_SANDBOX_MODE:-docker}
+      ARTEX_DOCKER_HOST: ${ARTEX_DOCKER_HOST:-http://docker-socket-proxy:2375}
+      ARTEX_DOCKER_PROXY_TOKEN: ${ARTEX_DOCKER_PROXY_TOKEN:-}
+      ARTEX_SANDBOX_IMAGE: ${ARTEX_SANDBOX_IMAGE:-artex-sandbox:polyglot}
+      ARTEX_SANDBOX_NETWORK: ${ARTEX_SANDBOX_NETWORK:-artex-sandbox}
+      ARTEX_SANDBOX_PROXY_URL: ${ARTEX_SANDBOX_PROXY_URL:-auto}
+      ARTEX_HOST_DATA_DIR: ${ARTEX_HOST_DATA_DIR}
+      ARTEX_SANDBOX_MEMORY_MB: ${ARTEX_SANDBOX_MEMORY_MB:-1536}
+      ARTEX_SANDBOX_CPUS: ${ARTEX_SANDBOX_CPUS:-2}
+      ARTEX_SANDBOX_PIDS_LIMIT: ${ARTEX_SANDBOX_PIDS_LIMIT:-256}
+      ARTEX_SANDBOX_SHM_MB: ${ARTEX_SANDBOX_SHM_MB:-512}
+      ARTEX_SANDBOX_AUTO_STOP: ${ARTEX_SANDBOX_AUTO_STOP:-true}
+      ARTEX_SANDBOX_SESSION_IDLE_MIN: ${ARTEX_SANDBOX_SESSION_IDLE_MIN:-20}
+      ARTEX_SANDBOX_ALLOW_NET_RAW: ${ARTEX_SANDBOX_ALLOW_NET_RAW:-true}
+      ARTEX_PROXY_BLOCK_PRIVATE: ${ARTEX_PROXY_BLOCK_PRIVATE:-false}
+      ARTEX_SANDBOX_TRANSPARENT: ${ARTEX_SANDBOX_TRANSPARENT:-false}
+      ARTEX_GATEWAY_TOKEN: ${ARTEX_GATEWAY_TOKEN:-}
+    ports:
+      - "8787:8787"
+      - "8788:8788"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - .:/workspace
+      - go-mod-cache:/go/pkg/mod
+      - go-build-cache:/root/.cache/go-build
+    networks:
+      - artex-internal
+      - artex-sandbox
+    mem_limit: ${ARTEX_DEV_BACKEND_MEM:-1536m}
+    pids_limit: 512
+    restart: unless-stopped
+
+  web-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+      target: frontend-dev
+    image: artex-frontend:dev
+    depends_on:
+      - artex-dev
+    environment:
+      TZ: ${TZ:-Asia/Manila}
+      GOFLAGS: "-buildvcs=false"
+      NODE_ENV: development
+      NEXT_PUBLIC_MOCK: "0"
+      NEXT_TELEMETRY_DISABLED: "1"
+      AUTOPENTEST_API: http://artex-dev:8787
+      ARTEX_INTERNAL_BACKEND: "1"
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./web:/workspace/web
+      - web-node-modules:/workspace/web/node_modules
+      - web-next-cache:/workspace/web/.next
+    networks:
+      - artex-internal
+    mem_limit: ${ARTEX_DEV_WEB_MEM:-1280m}
+    pids_limit: 256
+    restart: unless-stopped
+
+  # Optional Transparent Gateway (--profile gateway)
+  artex-gateway:
+    profiles: ["gateway"]
+    build:
+      context: .
+      dockerfile: Dockerfile.gateway
+    image: artex-gateway:dev
+    depends_on:
+      - artex-dev
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      TZ: ${TZ:-Asia/Manila}
+      GOFLAGS: "-buildvcs=false"
+      ARTEX_GATEWAY_CONTROL_URL: http://127.0.0.1:8787
+      ARTEX_GATEWAY_MITM_ADDR: 127.0.0.1:8788
+      ARTEX_GATEWAY_TOKEN: ${ARTEX_GATEWAY_TOKEN:-}
+      ARTEX_GATEWAY_MODE: ${ARTEX_GATEWAY_MODE:-tun}
+      ARTEX_SANDBOX_SUBNET: ${ARTEX_SANDBOX_SUBNET:-172.30.0.0/16}
+      ARTEX_SANDBOX_GATEWAY: ${ARTEX_SANDBOX_GATEWAY:-172.30.0.1}
+    mem_limit: 256m
+    restart: unless-stopped
+
+  # Optional Local Open-Weights Ollama Server (--profile local-llm)
+  ollama:
+    profiles: ["local-llm"]
+    image: ollama/ollama:latest
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+      OLLAMA_KEEP_ALIVE: 15m
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ./data/ollama:/root/.ollama
+    networks:
+      - artex-internal
+    mem_limit: ${ARTEX_OLLAMA_MEM:-3584m}
+    restart: unless-stopped
+
+  # Optional Local Vulnerable Target Lab (--profile lab)
+  # Isolated strictly on artex-sandbox network (no access to artex-internal / postgres)
+  lab-juice-shop:
+    profiles: ["lab"]
+    image: bkimminich/juice-shop:latest
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks:
+      artex-sandbox:
+        aliases:
+          - lab-juice-shop
+          - juice-shop.lab.local
+    mem_limit: 512m
+    restart: unless-stopped
+
+networks:
+  artex-internal:
+    name: artex-internal
+    driver: bridge
+  artex-sandbox:
+    name: ${ARTEX_SANDBOX_NETWORK:-artex-sandbox}
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${ARTEX_SANDBOX_SUBNET:-172.30.0.0/16}
+          gateway: ${ARTEX_SANDBOX_GATEWAY:-172.30.0.1}
+    driver_opts:
+      # Enable container-to-lab communication inside isolated sandbox bridge in dev lab mode
+      com.docker.network.bridge.enable_icc: "${ARTEX_SANDBOX_ENABLE_ICC:-true}"
+
+volumes:
+  pgdata:
+  go-mod-cache:
+  go-build-cache:
+  web-node-modules:
+  web-next-cache:

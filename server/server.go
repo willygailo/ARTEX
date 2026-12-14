@@ -288,6 +288,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		// 与触发器的业务节奏不同，且两者失败互不牵连——推送卡住不该影响 agent 触发。
 		go newNotifier(s).Run(s.ctx)
 		logSink.SetDB(ctx, m.pg) // restore last 100 log rows and enable async persistence
+		s.seedEnvLLMProfiles()
 	}
 	// precedence: persisted DB config > env.
 	if cfg, ok := s.loadLLMConfig(); ok {
@@ -944,6 +945,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/llm", s.getLLM)
 	mux.HandleFunc("POST /api/llm", s.setLLM)
 	mux.HandleFunc("POST /api/llm/test", s.testLLM)
+	mux.HandleFunc("GET /api/llm/presets", s.getLLMPresets)
+	mux.HandleFunc("POST /api/llm/verify", s.verifyLLMToolCall)
 
 	// asset system
 	mux.HandleFunc("GET /api/assets", s.listAssets)
@@ -1984,7 +1987,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// API Key 解析优先级：表单输入 > 指定 profile 存的 key > 全局配置的 key。
 	// 已存 profile 的 key 不回传浏览器，所以测试已存配置时表单为空，需从 DB 取。
 	// 会话头名同理：表单未带时用已存 profile 的值兜底。
-	if req.ProfileID != nil && (cfg.APIKey == "" || cfg.SessionHeaderKey == "") {
+	if req.ProfileID != nil && (cfg.APIKey == "" || cfg.SessionHeaderKey == "" || cfg.BaseURL == "") {
 		if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
 			if cfg.APIKey == "" {
 				cfg.APIKey = p.APIKey
@@ -1992,7 +1995,21 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 			if cfg.SessionHeaderKey == "" {
 				cfg.SessionHeaderKey = p.SessionHeaderKey
 			}
+			if cfg.BaseURL == "" && p.BaseURL != "" {
+				cfg = agent.ConfigFrom(firstNonEmptyStr(req.Provider, p.Format), firstNonEmptyStr(req.Model, p.Model), p.BaseURL, cfg.APIKey, firstNonEmptyStr(req.Proxy, p.Proxy))
+				cfg.ThinkingType = req.ThinkingType
+				cfg.ReasoningEffort = req.ReasoningEffort
+				if req.Streaming != nil {
+					cfg.Stream = *req.Streaming
+				} else {
+					cfg.Stream = p.Streaming
+				}
+				cfg.SessionHeaderKey = firstNonEmptyStr(req.SessionHeaderKey, p.SessionHeaderKey)
+			}
 		}
+	}
+	if cfg.APIKey == "" && agent.IsOllamaEndpoint(cfg.BaseURL) {
+		cfg.APIKey = agent.OllamaSentinelKey
 	}
 	if cfg.APIKey == "" {
 		s.cfgMu.Lock()

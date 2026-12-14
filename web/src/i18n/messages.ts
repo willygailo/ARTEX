@@ -1,6 +1,7 @@
 import { annualReportMessages } from "./annual-report-messages";
 import { chatUIMessages } from "./chat-ui-messages";
 import { errorMessages } from "./error-messages";
+import { filMessages, filStatusMessages } from "./fil-messages";
 import { findingMessages } from "./finding-messages";
 import { inlineEditorMessages } from "./inline-editor-messages";
 import { notifyMessages } from "./notify-messages";
@@ -226,6 +227,33 @@ export const messages = {
     "仅 openai 格式可选。Gemini 的字段名固定为 maxOutputTokens。",
     "Only configurable for the openai format. Gemini uses maxOutputTokens.",
   ],
+  "llm.hub.strictBadge": ["严格直连模式（无回退）", "Strict Direct Mode (No Fallback)"],
+  "llm.hub.strictHint": [
+    "仅使用当前激活的模型，已禁用静默故障回退与模拟数据",
+    "Uses only the active model; silent failover and mock fallbacks are disabled",
+  ],
+  "llm.hub.quickPresets": ["快捷提供商预设", "Quick Provider Presets"],
+  "llm.hub.presetNvidia": ["NVIDIA Build / NIM", "NVIDIA Build / NIM"],
+  "llm.hub.presetOllama": ["Ollama（本地 / 开源）", "Ollama (Local / Open-Weights)"],
+  "llm.hub.presetClaude": ["Claude (Anthropic)", "Claude (Anthropic)"],
+  "llm.hub.presetGpt": ["GPT (OpenAI)", "GPT (OpenAI)"],
+  "llm.hub.presetGemini": ["Gemini (Google)", "Gemini (Google)"],
+  "llm.hub.getNvidiaKey": ["获取 NVIDIA Build API 密钥 (nvapi-...)", "Get NVIDIA Build API Key (nvapi-...)"],
+  "llm.hub.ollamaDockerUrl": ["Docker 容器地址", "Docker Ollama URL"],
+  "llm.hub.ollamaHostUrl": ["宿主机 Ollama 地址", "Host Ollama URL"],
+  "llm.hub.ollamaKeyOptional": [
+    "本地 Ollama 无需填写密钥（留空自动配置）",
+    "API key is optional for Ollama (auto-configured when left blank)",
+  ],
+  "llm.hub.suggestedModels": ["推荐工具调用模型：", "Recommended tool-calling models:"],
+  "llm.hub.verifyTool": ["验证工具调用", "Verify Tool-Call"],
+  "llm.hub.verifyingTool": ["正在验证工具…", "Verifying tool…"],
+  "llm.hub.verifySuccess": [
+    "工具调用验证通过 ({{latency}} ms · {{model}})",
+    "Tool-call verified ({{latency}} ms · {{model}})",
+  ],
+  "llm.hub.verifyFailed": ["工具调用验证失败：{{error}}", "Tool-call verification failed: {{error}}"],
+  "llm.hub.keylessReady": ["免密就绪", "Keyless Ready"],
   "findingsCleanup.button": ["一键清理", "One-click cleanup"],
   "findingsCleanup.title": ["一键清理历史漏洞", "Clean up historical findings"],
   "findingsCleanup.description": [
@@ -338,14 +366,19 @@ const statuses: Record<string, readonly (readonly [string, string, string])[]> =
   ],
 };
 
+const enTranslation = Object.fromEntries(Object.entries(messages).map(([key, pair]) => [key, pair[1]]));
+
 export const resources = {
   "zh-CN": { translation: Object.fromEntries(Object.entries(messages).map(([key, pair]) => [key, pair[0]])) },
-  en: { translation: Object.fromEntries(Object.entries(messages).map(([key, pair]) => [key, pair[1]])) },
+  en: { translation: { ...enTranslation } },
+  fil: { translation: { ...enTranslation, ...filMessages } },
 };
 
 for (const [domain, entries] of Object.entries(statuses)) {
   for (const [value, zh, en] of entries) {
-    resources["zh-CN"].translation[`status.${domain}.${value}`] = zh;
-    resources.en.translation[`status.${domain}.${value}`] = en;
+    const statusKey = `status.${domain}.${value}`;
+    resources["zh-CN"].translation[statusKey] = zh;
+    resources.en.translation[statusKey] = en;
+    resources.fil.translation[statusKey] = filStatusMessages[statusKey] ?? en;
   }
 }

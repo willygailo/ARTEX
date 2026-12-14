@@ -141,15 +141,16 @@ func compactionConfig(windowTokens int) *compaction.Config {
 
 // FromEnv resolves the LLM provider config:
 //
-//	ARTEX_LLM_PROVIDER = anthropic|openai|openai-responses|gemini (default: inferred from keys)
+//	ARTEX_LLM_PROVIDER = nvidia|ollama|anthropic|openai|openai-responses|gemini (default: inferred from keys)
 //	ARTEX_LLM_MODEL    = model id        (default: per provider)
 //	ARTEX_LLM_BASE_URL = endpoint        (optional)
 //	ARTEX_LLM_PROXY    = proxy URL        (optional; http/https/socks5)
-//	ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY = credentials
+//	NVIDIA_API_KEY / OLLAMA_BASE_URL / ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY = credentials
 func FromEnv() (Config, bool) {
-	prov := os.Getenv("ARTEX_LLM_PROVIDER")
+	prov := strings.ToLower(strings.TrimSpace(os.Getenv("ARTEX_LLM_PROVIDER")))
 	anthKey := os.Getenv("ANTHROPIC_API_KEY")
 	oaiKey := os.Getenv("OPENAI_API_KEY")
+	nvidiaKey := os.Getenv("NVIDIA_API_KEY")
 	geminiKey := os.Getenv("GEMINI_API_KEY")
 	if geminiKey == "" {
 		geminiKey = os.Getenv("GOOGLE_API_KEY")
@@ -161,6 +162,8 @@ func FromEnv() (Config, bool) {
 			prov = "anthropic"
 		case oaiKey != "":
 			prov = "openai"
+		case nvidiaKey != "":
+			prov = "nvidia"
 		case geminiKey != "":
 			prov = "gemini"
 		default:
@@ -176,9 +179,37 @@ func FromEnv() (Config, bool) {
 		Stream: !isFalsy(os.Getenv("ARTEX_LLM_STREAM")),
 	}
 	switch prov {
+	case "nvidia":
+		c.Format = llm.FormatOpenAI
+		if strings.TrimSpace(c.BaseURL) == "" {
+			c.BaseURL = firstNonEmpty(os.Getenv("NVIDIA_BASE_URL"), DefaultNvidiaBaseURL)
+		}
+		c.BaseURL = strings.TrimRight(strings.TrimSuffix(strings.TrimSpace(c.BaseURL), "/chat/completions"), "/")
+		c.APIKey = firstNonEmpty(nvidiaKey, oaiKey)
+		if c.Model == "" {
+			c.Model = firstNonEmpty(os.Getenv("NVIDIA_MODEL"), DefaultNvidiaModel)
+		}
+	case "ollama":
+		c.Format = llm.FormatOpenAI
+		if strings.TrimSpace(c.BaseURL) == "" {
+			c.BaseURL = firstNonEmpty(os.Getenv("OLLAMA_BASE_URL"), DefaultOllamaBaseURL)
+		}
+		c.BaseURL = NormalizeOllamaBaseURL(c.BaseURL)
+		c.APIKey = firstNonEmpty(os.Getenv("OLLAMA_API_KEY"), oaiKey, OllamaSentinelKey)
+		if c.Model == "" {
+			c.Model = firstNonEmpty(os.Getenv("OLLAMA_MODEL"), DefaultOllamaModel)
+		}
 	case "openai":
 		c.Format = llm.FormatOpenAI
 		c.APIKey = oaiKey
+		if IsOllamaEndpoint(c.BaseURL) {
+			c.BaseURL = NormalizeOllamaBaseURL(c.BaseURL)
+			if c.APIKey == "" {
+				c.APIKey = firstNonEmpty(os.Getenv("OLLAMA_API_KEY"), OllamaSentinelKey)
+			}
+		} else if IsNvidiaEndpoint(c.BaseURL) && c.APIKey == "" {
+			c.APIKey = nvidiaKey
+		}
 		if c.Model == "" {
 			c.Model = "gpt-4o"
 		}
@@ -220,16 +251,45 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		Proxy:   strings.TrimSpace(proxy),
 		Stream:  true, // 默认流式;调用方按 profile 覆盖
 	}
-	switch strings.TrimSpace(provider) {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "jev":
 		c.Jev = true
 		if c.Model == "" {
 			c.Model = "jev-latest"
 		}
+	case "nvidia":
+		c.Format = llm.FormatOpenAI
+		if c.BaseURL == "" {
+			c.BaseURL = DefaultNvidiaBaseURL
+		}
+		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
+		if c.Model == "" {
+			c.Model = DefaultNvidiaModel
+		}
+	case "ollama":
+		c.Format = llm.FormatOpenAI
+		c.BaseURL = NormalizeOllamaBaseURL(c.BaseURL)
+		if c.APIKey == "" {
+			c.APIKey = OllamaSentinelKey
+		}
+		if c.Model == "" {
+			c.Model = DefaultOllamaModel
+		}
 	case "openai":
 		c.Format = llm.FormatOpenAI
 		// provider appends "/chat/completions"; tolerate a full endpoint URL.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(c.BaseURL, "/chat/completions"), "/")
+		if IsOllamaEndpoint(c.BaseURL) {
+			c.BaseURL = NormalizeOllamaBaseURL(c.BaseURL)
+			if c.APIKey == "" {
+				c.APIKey = OllamaSentinelKey
+			}
+			if c.Model == "" {
+				c.Model = DefaultOllamaModel
+			}
+		} else if IsNvidiaEndpoint(c.BaseURL) && c.Model == "" {
+			c.Model = DefaultNvidiaModel
+		}
 		if c.Model == "" {
 			c.Model = "gpt-4o"
 		}

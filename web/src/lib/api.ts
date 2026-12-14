@@ -1603,6 +1603,27 @@ export const api = {
       proxy,
       profile_id,
     }),
+  verifyLLMToolCall: (params: {
+    provider?: string;
+    model?: string;
+    base_url?: string;
+    api_key?: string;
+    proxy?: string;
+    thinking_type?: string;
+    reasoning_effort?: string;
+    profile_id?: number;
+    streaming?: boolean;
+    max_tokens_field?: string;
+    session_header_key?: string;
+  }) =>
+    post<{
+      ok: boolean;
+      tool_called: boolean;
+      latency_ms?: number;
+      model?: string;
+      reply?: string;
+      error?: string;
+    }>("/llm/verify", params),
 
   // ---- agents ----
   agents: () => get<{ agents: Agent[] }>("/agents").then((r) => arr(r.agents)),

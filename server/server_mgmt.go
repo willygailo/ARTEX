@@ -1842,6 +1842,31 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	p := body.LLMProfile
 	p.APIKey = body.APIKey
 	p.Streaming = body.Streaming == nil || *body.Streaming
+	switch strings.ToLower(strings.TrimSpace(p.Format)) {
+	case "nvidia":
+		p.Format = "openai"
+		if strings.TrimSpace(p.BaseURL) == "" {
+			p.BaseURL = agent.DefaultNvidiaBaseURL
+		}
+		if strings.TrimSpace(p.Model) == "" {
+			p.Model = agent.DefaultNvidiaModel
+		}
+	case "ollama":
+		p.Format = "openai"
+		p.BaseURL = agent.NormalizeOllamaBaseURL(p.BaseURL)
+		if strings.TrimSpace(p.Model) == "" {
+			p.Model = agent.DefaultOllamaModel
+		}
+		if p.ID == 0 && strings.TrimSpace(p.APIKey) == "" {
+			p.APIKey = agent.OllamaSentinelKey
+		}
+	}
+	if p.Format == "openai" && agent.IsOllamaEndpoint(p.BaseURL) {
+		p.BaseURL = agent.NormalizeOllamaBaseURL(p.BaseURL)
+		if p.ID == 0 && strings.TrimSpace(p.APIKey) == "" {
+			p.APIKey = agent.OllamaSentinelKey
+		}
+	}
 	// 输出上限:负数无意义,归零(= 不发送该字段)。字段名开关只有 Chat Completions
 	// 用得上——anthropic、openai-responses 与 gemini 各自定死了字段名,存下来只会误导后续读者,
 	// 故非 openai 格式一律清空。未知取值同样清空,避免把 DB CHECK 的报错甩给用户。
@@ -2034,13 +2059,36 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	provider := strings.TrimSpace(req.Provider)
-	// Resolve API key: form input > profile stored key.
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+	if baseURL == "" && req.ProfileID != nil && s.m != nil && s.m.pg != nil {
+		if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
+			baseURL = strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+		}
+	}
+	isNvidia := provider == "nvidia" || agent.IsNvidiaEndpoint(baseURL)
+	isOllama := provider == "ollama" || agent.IsOllamaEndpoint(baseURL)
+	if isNvidia {
+		provider = "openai"
+		if baseURL == "" {
+			baseURL = agent.DefaultNvidiaBaseURL
+		}
+	} else if isOllama {
+		provider = "openai"
+		baseURL = agent.NormalizeOllamaBaseURL(baseURL)
+	}
+	// Resolve API key: form input > profile stored key > keyless Ollama sentinel / NVIDIA env.
 	apiKey := strings.TrimSpace(req.APIKey)
-	if apiKey == "" && req.ProfileID != nil {
+	if apiKey == "" && req.ProfileID != nil && s.m != nil && s.m.pg != nil {
 		if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
 			apiKey = p.APIKey
 		}
+	}
+	if apiKey == "" && isOllama {
+		apiKey = agent.OllamaSentinelKey
+	}
+	if apiKey == "" && isNvidia {
+		apiKey = strings.TrimSpace(os.Getenv("NVIDIA_API_KEY"))
 	}
 	if apiKey == "" {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": "未提供 API Key"})
@@ -2048,18 +2096,17 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if provider == "jev" {
-		baseURL, proxy := strings.TrimSpace(req.BaseURL), strings.TrimSpace(req.Proxy)
 		if req.ProfileID != nil {
 			if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
 				if baseURL == "" {
 					baseURL = p.BaseURL
 				}
-				if proxy == "" {
-					proxy = p.Proxy
+				if strings.TrimSpace(req.Proxy) == "" {
+					req.Proxy = p.Proxy
 				}
 			}
 		}
-		models, err := (jev.Config{BaseURL: baseURL, APIKey: apiKey, Proxy: proxy}).ListModels(r.Context())
+		models, err := (jev.Config{BaseURL: baseURL, APIKey: apiKey, Proxy: strings.TrimSpace(req.Proxy)}).ListModels(r.Context())
 		if err != nil {
 			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -2067,8 +2114,6 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "models": models})
 		return
 	}
-
-	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
 
 	// Candidate endpoints to try in order. Some Anthropic-compatible providers
 	// (e.g. DeepSeek) implement /v1/messages under an /anthropic path but expose

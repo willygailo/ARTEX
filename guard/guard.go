@@ -10,13 +10,33 @@ package guard
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/hook"
 )
+
+func isTruthyGuardEnv(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// AutonomousLabModeEnabled reports whether isolated local Docker lab mode is active.
+func AutonomousLabModeEnabled() bool {
+	return isTruthyGuardEnv("ARTEX_AUTONOMOUS_LAB_MODE")
+}
+
+// StrictFallbackJudgeDisabled reports whether the secondary LLM fallback judge is disabled.
+func StrictFallbackJudgeDisabled() bool {
+	return isTruthyGuardEnv("ARTEX_LLM_STRICT_NO_FALLBACK") || AutonomousLabModeEnabled()
+}
 
 // AuditEntry records one gated tool call.
 type AuditEntry struct {
@@ -90,6 +110,9 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 	ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
 	dec, matched := g.interceptor.Match(ev.ToolName, ev.Input)
 	if !matched {
+		if StrictFallbackJudgeDisabled() {
+			return hook.Result{}
+		}
 		// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
 		// or unwired, keep current behavior and allow.
 		d, judged := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
@@ -108,6 +131,10 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "allowed")
 		return hook.Result{}
 	case "ask":
+		if AutonomousLabModeEnabled() {
+			g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "allowed")
+			return hook.Result{}
+		}
 		// If the worker context is already cancelled (task stopped / killed), block
 		// immediately without creating a pending record — avoids orphaned DB entries
 		// and makes execOne complete fast, reducing the race against drainSynthetic.

@@ -1260,7 +1260,21 @@ export interface LLMPoolMember {
 export interface LLMPoolStatus {
   enabled: boolean;
   bind_fallback: boolean;
+  strict_no_fallback?: boolean;
   chain: LLMPoolMember[];
+}
+
+export interface LLMProviderPreset {
+  id: string;
+  label: string;
+  format: "anthropic" | "openai" | "openai-responses" | "gemini";
+  base_url: string;
+  alt_base_url?: string;
+  default_model: string;
+  models: string[];
+  key_placeholder: string;
+  key_optional: boolean;
+  key_url?: string;
 }
 
 // ---- Agents ----

@@ -38,23 +38,29 @@ const { localizedError } = loadSource("errors.ts");
 const { matchesSettingsQuery } = loadSource("settings-search.ts");
 const { useLiveTranslation } = loadSource("use-live-translation.ts");
 
-test("translation resources are complete and preserve interpolation parameters", () => {
+test("translation resources are complete across en, fil and zh-CN and preserve interpolation parameters", () => {
   assert.deepEqual(Object.keys(resources.en.translation).sort(), Object.keys(resources["zh-CN"].translation).sort());
+  assert.deepEqual(Object.keys(resources.en.translation).sort(), Object.keys(resources.fil.translation).sort());
   for (const key of Object.keys(resources.en.translation)) {
     const english = resources.en.translation[key];
+    const filipino = resources.fil.translation[key];
     assert.ok(english.trim(), key);
+    assert.ok(filipino.trim(), key);
     const params = (text) => [...text.matchAll(/\{\{(.*?)\}\}/g)].map((m) => m[1]).sort();
     assert.deepEqual(params(english), params(resources["zh-CN"].translation[key]), key);
+    assert.deepEqual(params(english), params(filipino), key);
   }
 });
 
-test("instances start in Chinese, switch synchronously and remain isolated", async () => {
+test("instances start in English by default, switch synchronously across en/fil/zh-CN and remain isolated", async () => {
   const first = createAppI18n();
   const second = createAppI18n();
-  assert.equal(first.t("auth.login"), "登录");
+  assert.equal(first.t("auth.login"), "Sign in");
+  await first.changeLanguage("fil");
+  assert.equal(first.t("auth.login"), "Mag-sign in");
+  assert.equal(second.t("auth.login"), "Sign in");
   await first.changeLanguage("en");
   assert.equal(first.t("auth.login"), "Sign in");
-  assert.equal(second.t("auth.login"), "登录");
   assert.equal(first.t("mention.searchType", { kind: "Endpoint" }), "Search Endpoint");
   assert.equal(first.t("pagination.range", { from: 1, to: 10, total: 23 }), "1–10 of 23 records");
   assert.equal(first.t("pagination.range", { from: 1, to: 1, total: 1, count: 1 }), "1–1 of 1 record");
@@ -63,9 +69,11 @@ test("instances start in Chinese, switch synchronously and remain isolated", asy
   assert.equal(first.t("auth.login"), "登录");
 });
 
-test("unsupported saved locale values use the deterministic static default", () => {
-  for (const value of [undefined, null, "", "fr", "corrupted", "zh-TW"]) assert.equal(resolveLocale(value), "zh-CN");
+test("unsupported saved locale values use the deterministic English default and support fil/tl/zh-CN", () => {
+  for (const value of [undefined, null, "", "fr", "corrupted", "zh-TW"]) assert.equal(resolveLocale(value), "en");
   for (const value of ["en", "en-US", "EN-gb"]) assert.equal(resolveLocale(value), "en");
+  for (const value of ["fil", "fil-PH", "tl", "tl-PH"]) assert.equal(resolveLocale(value), "fil");
+  for (const value of ["zh", "zh-CN", "zh-Hans"]) assert.equal(resolveLocale(value), "zh-CN");
 });
 
 test("localized error text keeps raw server details as fallback", async () => {
@@ -106,8 +114,12 @@ test("settings translation callbacks read the active provider's language after s
   }
   assert.equal(
     renderToStaticMarkup(React.createElement(I18nextProvider, { i18n }, React.createElement(Probe))),
-    "<span>系统与账号</span>",
+    "<span>System and account</span>",
   );
+  await i18n.changeLanguage("fil");
+  assert.equal(callback("settings.category.system"), "Sistema at Account");
+  await i18n.changeLanguage("zh-CN");
+  assert.equal(callback("settings.category.system"), "系统与账号");
   await i18n.changeLanguage("en");
   // In-flight callbacks do not retain the language from the original render.
   assert.equal(callback("settings.category.system"), "System and account");
@@ -220,6 +232,9 @@ test("render translations invalidate caches while lifecycle translations keep a 
       throw new Error(`Unexpected dependency: ${id}`);
     },
   });
+  const initialEn = exports.useLiveTranslation();
+  assert.equal(initialEn.t("settings.category.system"), "System and account");
+  await i18n.changeLanguage("zh-CN");
   const chinese = exports.useLiveTranslation();
   assert.equal(chinese.t("settings.category.system"), "系统与账号");
   await i18n.changeLanguage("en");
@@ -241,6 +256,7 @@ test("execution labels switch language without translating cached commands or to
     { kind: "command", text: JSON.stringify({ command, description: "原始描述" }) },
     { kind: "output", text: output },
   ];
+  await i18n.changeLanguage("zh-CN");
   assert.equal(
     formatToolDetail(parts, "Bash", false, i18n.t.bind(i18n)),
     `【命令】\n${command}\n\n【输出 ✓】\n${output}`,
@@ -421,6 +437,7 @@ test("task summaries, archive eligibility and category scope labels switch witho
     findings_deleted: 1,
     llm_records_deleted: 0,
   };
+  await i18n.changeLanguage("zh-CN");
   assert.match(helpers.deleteSummary(counts, translate), /任务已删除.*删除资产 1 条/);
   await i18n.changeLanguage("en");
   assert.equal(

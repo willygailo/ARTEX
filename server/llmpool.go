@@ -78,6 +78,9 @@ func (s *Server) poolMember(p *db.LLMProfile, rank int) *llmpool.Member {
 // Returns nil when failover is off or the chain has fewer than two usable members
 // — callers then use the bare provider, which is byte-for-byte the old behavior.
 func (s *Server) poolChain(headID int64, headProv llm.Provider, headCfg agent.Config) *llmpool.Pool {
+	if agent.StrictNoFallbackEnabled() {
+		return nil
+	}
 	if s.m == nil || s.m.pg == nil || !s.m.LLMPoolEnabled() {
 		return nil
 	}
@@ -177,15 +180,18 @@ type LLMPoolMemberStatus struct {
 // profiles are listed too (flagged), so the user can see why one isn't in line.
 func (s *Server) llmPoolStatus() map[string]any {
 	out := map[string]any{
-		"enabled":       false,
-		"bind_fallback": false,
-		"chain":         []LLMPoolMemberStatus{},
+		"enabled":            false,
+		"bind_fallback":      false,
+		"strict_no_fallback": agent.StrictNoFallbackEnabled(),
+		"chain":              []LLMPoolMemberStatus{},
 	}
 	if s.m == nil || s.m.pg == nil {
 		return out
 	}
-	out["enabled"] = s.m.LLMPoolEnabled()
-	out["bind_fallback"] = s.m.LLMPoolBindFallback()
+	if !agent.StrictNoFallbackEnabled() {
+		out["enabled"] = s.m.LLMPoolEnabled()
+		out["bind_fallback"] = s.m.LLMPoolBindFallback()
+	}
 
 	all, err := s.m.pg.ListProfiles()
 	if err != nil {
